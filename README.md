@@ -1,78 +1,76 @@
-# 00 · `chore/setup`
+# 01 · `infra/cluster`
 
 | Owner | Reviewer | Depends on | Unblocks |
 |---|---|---|---|
-| **Aymen & Houda** | each other | — | [`infra/cluster`](../01-infra-cluster/README.md), [`infra/gcp-terraform`](../08-infra-gcp-terraform/README.md) |
+| **Aymen** | Houda | [`chore/setup`](../00-chore-setup/README.md) | [`infra/argocd`](../02-infra-argocd/README.md), [`feat/billing`](../03-feat-billing/README.md), [`feat/inventory`](../04-feat-inventory/README.md) |
 
 ```bash
 git checkout main && git pull
-git checkout -b chore/setup
+git checkout -b infra/cluster
 ```
 
 ## Goal
-Set up everything the two of you share before any code: the repo, the GCP project, Tailscale, and the conventions every service must follow.
+Create the local Kubernetes cluster with k3d and the GitOps structure (app-of-apps and Kustomize) that every other branch builds on.
 
 ## Why it matters
-Both of you build services that talk to each other. If ports, env vars, health checks and metrics aren't agreed first, nothing will connect later.
+This is the base for both environments. Every service and tool after this is deployed through the Argo Applications and Kustomize overlays you create here.
 
 ## What to do
-### Aymen
-1. Create the `argops` repo on GitHub.
-2. Protect `main`: require a pull request with 1 approval, no direct pushes.
-3. Add Houda as a collaborator.
-4. Create a Tailscale account (free plan) and invite Houda.
-
-### Houda
-1. Create the folder skeleton from the [main README](../../README.md#repository-structure) (add a `.gitkeep` in empty folders).
-2. Add a `.gitignore` (Terraform state, `.env`, kubeconfig files, `node_modules`, `__pycache__`, etc.).
-
-### Whoever owns the card
-1. Create a GCP project (for example `argops-<random>`) on the $300 free trial.
-2. Give the other person IAM access (`Editor` is fine for this project).
-3. Create a **budget alert** in Billing (for example at $50, $150, $250).
-
-### Together
-Write `docs/CONVENTIONS.md` and agree on:
-- Language and framework for the services (same for all, or one per person)
-- Port numbers for each service
-- Environment variable names (`DB_HOST`, `DB_PORT`, `RABBITMQ_URL`, `OLLAMA_URL`, ...)
-- `/healthz`: returns `200` + `{"status":"ok"}` when the service and its dependencies are reachable
-- `/metrics`: Prometheus format, metric names `http_requests_total`, `http_request_duration_seconds` with labels `method`, `route`, `status`
-- Log format: JSON with `timestamp`, `level`, `service`, `message`
-- RabbitMQ queue name: `billing_queue`
-- Docker image names: `<dockerhub-user>/argops-<service>`
+1. Write `scripts/cluster-up.sh`:
+   ```bash
+   k3d cluster create argops \
+     --servers 1 --agents 1 \
+     --registry-create argops-registry:0.0.0.0:5050 \
+     -p "8080:80@loadbalancer"
+   ```
+   Make it safe to run twice (skip creation if the cluster exists).
+2. Create the Kustomize layout:
+   ```
+   k8s/apps/base/kustomization.yaml
+   k8s/apps/overlays/local/kustomization.yaml
+   k8s/apps/overlays/gcp/kustomization.yaml
+   ```
+   `base` stays empty for now; overlays point to `../../base`.
+3. Create the Argo CD Applications in `k8s/argocd/`:
+   - `root-app.yaml`: points at `k8s/argocd/apps/`
+   - `apps/apps.yaml`: points at `k8s/apps/overlays/<env>`
+   - `apps/monitoring.yaml`: points at `k8s/monitoring/`
+   - `apps/llm.yaml`: points at `k8s/llm/`
+4. Add the namespaces `argops`, `llm`, `monitoring` as manifests (or use `CreateNamespace=true` in each Application's `syncOptions`).
 
 ## Files
-- `.gitignore`
-- folder skeleton with `.gitkeep` files
-- `docs/CONVENTIONS.md`
+- `scripts/cluster-up.sh`
+- `k8s/apps/base/`, `k8s/apps/overlays/local/`, `k8s/apps/overlays/gcp/`
+- `k8s/argocd/root-app.yaml`, `k8s/argocd/apps/*.yaml`
+- `k8s/namespaces.yaml` (if you don't use `CreateNamespace`)
 
 ## How to test
-- Each of you pushes a test branch and opens a PR. Merging without approval must be blocked.
-- Each of you can open the GCP project in the console.
-- Both devices show up in the Tailscale admin page.
+```bash
+./scripts/cluster-up.sh
+kubectl get nodes                       # 2 nodes Ready
+kustomize build k8s/apps/overlays/local # no errors
+kustomize build k8s/apps/overlays/gcp   # no errors
+```
 
 ## Done when
-- [ ] Repo created, `main` protected, both collaborators
-- [ ] Skeleton and `.gitignore` merged
-- [ ] GCP project with IAM for both and a budget alert
-- [ ] Tailscale account shared
-- [ ] `docs/CONVENTIONS.md` merged
+- [ ] `cluster-up.sh` creates a 2-node cluster and can run twice without failing
+- [ ] Kustomize base and both overlays build without errors
+- [ ] Root app and three child Applications written
 
 ## Tips
-- Don't skip the conventions. Ten minutes here saves hours of debugging later.
-- Never commit secrets. Use `.env.example` files with fake values.
+- On the Mac, make sure Docker has enough memory (at least 5–6 GB).
+- Keep the `targetRevision` in the root app easy to change, so Houda can pass a branch name in `infra/argocd`.
 
 ## Concepts you'll practice
-Git branch protection, team conventions, cloud project setup, IAM, cost control.
+k3d, K3s, Kubernetes namespaces, Kustomize base/overlays, Argo CD app-of-apps.
 
 ## Before opening the PR
-- [ ] Branch created from the latest `main`, named exactly `chore/setup`
+- [ ] Branch created from the latest `main`, named exactly `infra/cluster`
 - [ ] Tested on your local k3d cluster (Argo pointed at this branch)
 - [ ] No secrets, kubeconfigs or state files committed
 - [ ] Boxes ticked in this file and in [`TASKS.md`](../../TASKS.md)
 - [ ] PR description says what changed and how to test it
-- [ ] **The other person** requested as reviewer
+- [ ] **Houda** requested as reviewer
 
 ---
 [← All tasks](../README.md) · [Main README](../../README.md)

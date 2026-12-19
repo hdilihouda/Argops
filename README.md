@@ -1,78 +1,79 @@
-# 00 · `chore/setup`
+# 02 · `infra/argocd`
 
 | Owner | Reviewer | Depends on | Unblocks |
 |---|---|---|---|
-| **Aymen & Houda** | each other | — | [`infra/cluster`](../01-infra-cluster/README.md), [`infra/gcp-terraform`](../08-infra-gcp-terraform/README.md) |
+| **Houda** | Aymen | [`infra/cluster`](../01-infra-cluster/README.md) | [`infra/gcp-ansible-k3s`](../09-infra-gcp-ansible-k3s/README.md), [`obs/prometheus-platform`](../10-obs-prometheus-platform/README.md), [`llm/ollama-prompts`](../12-llm-ollama-prompts/README.md) |
 
 ```bash
 git checkout main && git pull
-git checkout -b chore/setup
+git checkout -b infra/argocd
 ```
 
 ## Goal
-Set up everything the two of you share before any code: the repo, the GCP project, Tailscale, and the conventions every service must follow.
+Install Argo CD in the local cluster from the bootstrap script, connect it to the repo, and turn on self-healing.
 
 ## Why it matters
-Both of you build services that talk to each other. If ports, env vars, health checks and metrics aren't agreed first, nothing will connect later.
+From now on, nothing is deployed with `kubectl apply` by hand. Argo CD deploys whatever is in Git.
 
 ## What to do
-### Aymen
-1. Create the `argops` repo on GitHub.
-2. Protect `main`: require a pull request with 1 approval, no direct pushes.
-3. Add Houda as a collaborator.
-4. Create a Tailscale account (free plan) and invite Houda.
-
-### Houda
-1. Create the folder skeleton from the [main README](../../README.md#repository-structure) (add a `.gitkeep` in empty folders).
-2. Add a `.gitignore` (Terraform state, `.env`, kubeconfig files, `node_modules`, `__pycache__`, etc.).
-
-### Whoever owns the card
-1. Create a GCP project (for example `argops-<random>`) on the $300 free trial.
-2. Give the other person IAM access (`Editor` is fine for this project).
-3. Create a **budget alert** in Billing (for example at $50, $150, $250).
-
-### Together
-Write `docs/CONVENTIONS.md` and agree on:
-- Language and framework for the services (same for all, or one per person)
-- Port numbers for each service
-- Environment variable names (`DB_HOST`, `DB_PORT`, `RABBITMQ_URL`, `OLLAMA_URL`, ...)
-- `/healthz`: returns `200` + `{"status":"ok"}` when the service and its dependencies are reachable
-- `/metrics`: Prometheus format, metric names `http_requests_total`, `http_request_duration_seconds` with labels `method`, `route`, `status`
-- Log format: JSON with `timestamp`, `level`, `service`, `message`
-- RabbitMQ queue name: `billing_queue`
-- Docker image names: `<dockerhub-user>/argops-<service>`
+1. Add an Argo CD install step to `cluster-up.sh` using the official Helm chart, with low resources:
+   - Disable Dex and notifications in the Helm values (you don't need them)
+   - Set low requests and limits for each component
+   - Save the values in `k8s/argocd/values.yaml`
+2. After install, apply `k8s/argocd/root-app.yaml`.
+3. Let the root app's `targetRevision` take a parameter, so you can test your own branch:
+   ```bash
+   ./scripts/cluster-up.sh --branch feat/inventory
+   ```
+4. Sync policy on every Application:
+   ```yaml
+   syncPolicy:
+     automated:
+       prune: true
+       selfHeal: true
+     retry:
+       limit: 5
+   ```
+5. Write `scripts/cluster-down.sh` that deletes the k3d cluster.
+6. Print how to open the UI and get the admin password at the end of the script.
 
 ## Files
-- `.gitignore`
-- folder skeleton with `.gitkeep` files
-- `docs/CONVENTIONS.md`
+- `scripts/cluster-up.sh` (Argo part)
+- `scripts/cluster-down.sh`
+- `k8s/argocd/values.yaml`
+- sync policy in `k8s/argocd/root-app.yaml` and `k8s/argocd/apps/*.yaml`
 
 ## How to test
-- Each of you pushes a test branch and opens a PR. Merging without approval must be blocked.
-- Each of you can open the GCP project in the console.
-- Both devices show up in the Tailscale admin page.
+```bash
+./scripts/cluster-up.sh
+kubectl -n argocd get pods
+kubectl -n argocd port-forward svc/argocd-server 8081:443
+# open https://localhost:8081 -> root app Synced + Healthy
+kubectl top pods -n argocd               # total under ~600 MB
+```
+Self-heal test: edit a deployed object by hand with `kubectl edit`, and check that Argo puts it back within a few minutes.
 
 ## Done when
-- [ ] Repo created, `main` protected, both collaborators
-- [ ] Skeleton and `.gitignore` merged
-- [ ] GCP project with IAM for both and a budget alert
-- [ ] Tailscale account shared
-- [ ] `docs/CONVENTIONS.md` merged
+- [ ] Argo CD installed by the script, under ~600 MB RAM
+- [ ] Root app and child apps Synced and Healthy
+- [ ] `--branch` parameter works for local testing
+- [ ] Self-heal reverts a manual change
+- [ ] `cluster-down.sh` works
 
 ## Tips
-- Don't skip the conventions. Ten minutes here saves hours of debugging later.
-- Never commit secrets. Use `.env.example` files with fake values.
+- If the repo is private, Argo needs read access: add a repo credential (deploy key) as a Secret, not in Git.
+- Self-heal checks every few minutes by default; that's normal.
 
 ## Concepts you'll practice
-Git branch protection, team conventions, cloud project setup, IAM, cost control.
+GitOps, Argo CD, Helm values, auto-sync, prune, self-heal, drift.
 
 ## Before opening the PR
-- [ ] Branch created from the latest `main`, named exactly `chore/setup`
+- [ ] Branch created from the latest `main`, named exactly `infra/argocd`
 - [ ] Tested on your local k3d cluster (Argo pointed at this branch)
 - [ ] No secrets, kubeconfigs or state files committed
 - [ ] Boxes ticked in this file and in [`TASKS.md`](../../TASKS.md)
 - [ ] PR description says what changed and how to test it
-- [ ] **The other person** requested as reviewer
+- [ ] **Aymen** requested as reviewer
 
 ---
 [← All tasks](../README.md) · [Main README](../../README.md)

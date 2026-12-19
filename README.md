@@ -1,59 +1,54 @@
-# 03 · `feat/billing`
+# 04 · `feat/inventory`
 
 | Owner | Reviewer | Depends on | Unblocks |
 |---|---|---|---|
-| **Aymen** | Houda | [`infra/cluster`](../01-infra-cluster/README.md) | [`feat/gateway`](../05-feat-gateway/README.md), [`infra/ci-build`](../06-infra-ci-build/README.md), [`obs/loki-billing-argo`](../11-obs-loki-billing-argo/README.md) |
+| **Houda** | Aymen | [`infra/cluster`](../01-infra-cluster/README.md) | [`feat/gateway`](../05-feat-gateway/README.md), [`infra/ci-build`](../06-infra-ci-build/README.md), [`llm/ai-endpoint`](../13-llm-ai-endpoint/README.md) |
 
 ```bash
 git checkout main && git pull
-git checkout -b feat/billing
+git checkout -b feat/inventory
 ```
 
 ## Goal
-Build the Billing API and everything it needs in Kubernetes: RabbitMQ, its own PostgreSQL database, and its manifests.
+Build the Inventory API (movies CRUD) with its own PostgreSQL database, its manifests and an HPA.
 
 ## Why it matters
-This is the async half of the platform. The gateway drops orders in a queue, and billing processes them, even if it was down when they were sent.
+This is the core data service. The gateway and the AI endpoint both depend on it.
 
 ## What to do
 ### Code
-1. Billing API that:
-   - Connects to RabbitMQ and consumes `billing_queue`
-   - Parses each order (`user_id`, `number_of_items`, `total_amount`)
-   - Writes it to `billing-db` (table `orders`)
-   - **Acks the message only after the DB write succeeds** (no auto-ack)
-   - Exposes `/healthz` (checks DB + RabbitMQ) and `/metrics` (messages processed, failures, processing time)
-2. Multi-stage Dockerfile, non-root user, builds for arm64 and amd64.
+1. Inventory API with:
+   - `GET /api/movies`, `GET /api/movies?title=...`, `POST /api/movies`, `DELETE /api/movies`
+   - `GET /api/movies/:id`, `PUT /api/movies/:id`, `DELETE /api/movies/:id`
+   - Movie fields: `id`, `title`, `description`, plus `genre`, `duration_minutes` and `year` (the AI endpoint will filter on these)
+   - `/healthz` (checks the DB) and `/metrics` (RED metrics per route)
+2. A seed script with ~30 movies, so the AI feature has something to search.
+3. Multi-stage Dockerfile, non-root, multi-arch.
 
-### Kubernetes (`k8s/apps/base/billing/` and `k8s/apps/base/rabbitmq/`)
-3. RabbitMQ StatefulSet + PVC + headless Service + Secret (user/password), with the `rabbitmq_prometheus` plugin enabled (metrics on port `15692`).
-4. billing-db: PostgreSQL StatefulSet + PVC + Service + Secret.
-5. Billing API Deployment + Service + ConfigMap.
-6. Add all of them to `k8s/apps/base/kustomization.yaml`.
+### Kubernetes (`k8s/apps/base/inventory/`)
+4. inventory-db: PostgreSQL StatefulSet + PVC + Service + Secret.
+5. Inventory API Deployment + Service + ConfigMap.
+6. HPA: min 1, max 3, target 60% CPU.
+7. Add them to `k8s/apps/base/kustomization.yaml`.
 
 ## Files
-- `services/billing-api/` (code, tests, Dockerfile)
-- `k8s/apps/base/rabbitmq/`
-- `k8s/apps/base/billing/` (db + api)
+- `services/inventory-api/` (code, tests, seed data, Dockerfile)
+- `k8s/apps/base/inventory/` (db, api, hpa)
 
 ## How to test
 ```bash
-# with the cluster up and Argo pointing at your branch:
-kubectl -n argops get pods
-# publish a test message (rabbitmqadmin or a small script), then:
-kubectl -n argops exec -it billing-db-0 -- psql -U <user> -c "select * from orders;"
-# resilience:
-kubectl -n argops scale deploy billing-api --replicas=0
-# publish 3 messages
-kubectl -n argops scale deploy billing-api --replicas=1
-# -> the 3 orders appear in the DB
+kubectl -n argops port-forward svc/inventory-api 8090:<port>
+curl -X POST localhost:8090/api/movies -H 'content-type: application/json' \
+  -d '{"title":"Arrival","description":"...","genre":"sci-fi","duration_minutes":116,"year":2016}'
+curl 'localhost:8090/api/movies?title=Arr'
+kubectl -n argops get hpa              # TARGETS shows a %, not <unknown>
 ```
 
 ## Done when
-- [ ] Messages are acked only after the DB write
-- [ ] Orders sent while billing is down are processed after it comes back
-- [ ] RabbitMQ and billing-db keep their data after `kubectl delete pod`
-- [ ] Image builds for arm64 and amd64
+- [ ] All CRUD routes work, with tests
+- [ ] Seed data loads
+- [ ] Data survives `kubectl delete pod inventory-db-0`
+- [ ] HPA shows real CPU targets
 - [ ] Service rules below are all ticked
 
 ### Service rules (required)
@@ -64,20 +59,19 @@ kubectl -n argops scale deploy billing-api --replicas=1
 - [ ] JSON logs, following `docs/CONVENTIONS.md`
 
 ## Tips
-- Use `prefetch` (QoS) of a small number so one pod doesn't grab the whole queue.
-- Make the consumer reconnect if RabbitMQ restarts.
-- Keep passwords in Secrets; put `.env.example` with fake values in the repo.
+- HPA needs CPU **requests** set, or it shows `<unknown>`.
+- K3s ships metrics-server, so `kubectl top` and HPA work without extra install.
 
 ## Concepts you'll practice
-Message queues, producer/consumer, at-least-once delivery, StatefulSets, PVCs, Secrets, multi-arch images.
+REST APIs, PostgreSQL, StatefulSets, HPA, resource requests.
 
 ## Before opening the PR
-- [ ] Branch created from the latest `main`, named exactly `feat/billing`
+- [ ] Branch created from the latest `main`, named exactly `feat/inventory`
 - [ ] Tested on your local k3d cluster (Argo pointed at this branch)
 - [ ] No secrets, kubeconfigs or state files committed
 - [ ] Boxes ticked in this file and in [`TASKS.md`](../../TASKS.md)
 - [ ] PR description says what changed and how to test it
-- [ ] **Houda** requested as reviewer
+- [ ] **Aymen** requested as reviewer
 
 ---
 [← All tasks](../README.md) · [Main README](../../README.md)

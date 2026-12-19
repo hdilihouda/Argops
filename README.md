@@ -1,79 +1,83 @@
-# 02 · `infra/argocd`
+# 03 · `feat/billing`
 
 | Owner | Reviewer | Depends on | Unblocks |
 |---|---|---|---|
-| **Houda** | Aymen | [`infra/cluster`](../01-infra-cluster/README.md) | [`infra/gcp-ansible-k3s`](../09-infra-gcp-ansible-k3s/README.md), [`obs/prometheus-platform`](../10-obs-prometheus-platform/README.md), [`llm/ollama-prompts`](../12-llm-ollama-prompts/README.md) |
+| **Aymen** | Houda | [`infra/cluster`](../01-infra-cluster/README.md) | [`feat/gateway`](../05-feat-gateway/README.md), [`infra/ci-build`](../06-infra-ci-build/README.md), [`obs/loki-billing-argo`](../11-obs-loki-billing-argo/README.md) |
 
 ```bash
 git checkout main && git pull
-git checkout -b infra/argocd
+git checkout -b feat/billing
 ```
 
 ## Goal
-Install Argo CD in the local cluster from the bootstrap script, connect it to the repo, and turn on self-healing.
+Build the Billing API and everything it needs in Kubernetes: RabbitMQ, its own PostgreSQL database, and its manifests.
 
 ## Why it matters
-From now on, nothing is deployed with `kubectl apply` by hand. Argo CD deploys whatever is in Git.
+This is the async half of the platform. The gateway drops orders in a queue, and billing processes them, even if it was down when they were sent.
 
 ## What to do
-1. Add an Argo CD install step to `cluster-up.sh` using the official Helm chart, with low resources:
-   - Disable Dex and notifications in the Helm values (you don't need them)
-   - Set low requests and limits for each component
-   - Save the values in `k8s/argocd/values.yaml`
-2. After install, apply `k8s/argocd/root-app.yaml`.
-3. Let the root app's `targetRevision` take a parameter, so you can test your own branch:
-   ```bash
-   ./scripts/cluster-up.sh --branch feat/inventory
-   ```
-4. Sync policy on every Application:
-   ```yaml
-   syncPolicy:
-     automated:
-       prune: true
-       selfHeal: true
-     retry:
-       limit: 5
-   ```
-5. Write `scripts/cluster-down.sh` that deletes the k3d cluster.
-6. Print how to open the UI and get the admin password at the end of the script.
+### Code
+1. Billing API that:
+   - Connects to RabbitMQ and consumes `billing_queue`
+   - Parses each order (`user_id`, `number_of_items`, `total_amount`)
+   - Writes it to `billing-db` (table `orders`)
+   - **Acks the message only after the DB write succeeds** (no auto-ack)
+   - Exposes `/healthz` (checks DB + RabbitMQ) and `/metrics` (messages processed, failures, processing time)
+2. Multi-stage Dockerfile, non-root user, builds for arm64 and amd64.
+
+### Kubernetes (`k8s/apps/base/billing/` and `k8s/apps/base/rabbitmq/`)
+3. RabbitMQ StatefulSet + PVC + headless Service + Secret (user/password), with the `rabbitmq_prometheus` plugin enabled (metrics on port `15692`).
+4. billing-db: PostgreSQL StatefulSet + PVC + Service + Secret.
+5. Billing API Deployment + Service + ConfigMap.
+6. Add all of them to `k8s/apps/base/kustomization.yaml`.
 
 ## Files
-- `scripts/cluster-up.sh` (Argo part)
-- `scripts/cluster-down.sh`
-- `k8s/argocd/values.yaml`
-- sync policy in `k8s/argocd/root-app.yaml` and `k8s/argocd/apps/*.yaml`
+- `services/billing-api/` (code, tests, Dockerfile)
+- `k8s/apps/base/rabbitmq/`
+- `k8s/apps/base/billing/` (db + api)
 
 ## How to test
 ```bash
-./scripts/cluster-up.sh
-kubectl -n argocd get pods
-kubectl -n argocd port-forward svc/argocd-server 8081:443
-# open https://localhost:8081 -> root app Synced + Healthy
-kubectl top pods -n argocd               # total under ~600 MB
+# with the cluster up and Argo pointing at your branch:
+kubectl -n argops get pods
+# publish a test message (rabbitmqadmin or a small script), then:
+kubectl -n argops exec -it billing-db-0 -- psql -U <user> -c "select * from orders;"
+# resilience:
+kubectl -n argops scale deploy billing-api --replicas=0
+# publish 3 messages
+kubectl -n argops scale deploy billing-api --replicas=1
+# -> the 3 orders appear in the DB
 ```
-Self-heal test: edit a deployed object by hand with `kubectl edit`, and check that Argo puts it back within a few minutes.
 
 ## Done when
-- [ ] Argo CD installed by the script, under ~600 MB RAM
-- [ ] Root app and child apps Synced and Healthy
-- [ ] `--branch` parameter works for local testing
-- [ ] Self-heal reverts a manual change
-- [ ] `cluster-down.sh` works
+- [ ] Messages are acked only after the DB write
+- [ ] Orders sent while billing is down are processed after it comes back
+- [ ] RabbitMQ and billing-db keep their data after `kubectl delete pod`
+- [ ] Image builds for arm64 and amd64
+- [ ] Service rules below are all ticked
+
+### Service rules (required)
+- [ ] Runs as a non-root user; `allowPrivilegeEscalation: false`; drop all capabilities
+- [ ] Read-only root filesystem where possible (mount an `emptyDir` for temp files)
+- [ ] CPU and memory **requests and limits**, sized from a real measurement (`kubectl top pod`)
+- [ ] Liveness and readiness probes on `/healthz`
+- [ ] JSON logs, following `docs/CONVENTIONS.md`
 
 ## Tips
-- If the repo is private, Argo needs read access: add a repo credential (deploy key) as a Secret, not in Git.
-- Self-heal checks every few minutes by default; that's normal.
+- Use `prefetch` (QoS) of a small number so one pod doesn't grab the whole queue.
+- Make the consumer reconnect if RabbitMQ restarts.
+- Keep passwords in Secrets; put `.env.example` with fake values in the repo.
 
 ## Concepts you'll practice
-GitOps, Argo CD, Helm values, auto-sync, prune, self-heal, drift.
+Message queues, producer/consumer, at-least-once delivery, StatefulSets, PVCs, Secrets, multi-arch images.
 
 ## Before opening the PR
-- [ ] Branch created from the latest `main`, named exactly `infra/argocd`
+- [ ] Branch created from the latest `main`, named exactly `feat/billing`
 - [ ] Tested on your local k3d cluster (Argo pointed at this branch)
 - [ ] No secrets, kubeconfigs or state files committed
 - [ ] Boxes ticked in this file and in [`TASKS.md`](../../TASKS.md)
 - [ ] PR description says what changed and how to test it
-- [ ] **Aymen** requested as reviewer
+- [ ] **Houda** requested as reviewer
 
 ---
 [← All tasks](../README.md) · [Main README](../../README.md)

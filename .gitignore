@@ -1,0 +1,25 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+Manifests/secrets.yaml
+*.pem
+*.key
+
+# Kubeconfig
+kubeconfig
+*.kubeconfig
+*kubeconfig*.yaml
+k3s.yaml
+
+# Dependencies and caches
+node_modules/
+__pycache__/
+*.pyc
+.vagrant/

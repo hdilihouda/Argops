@@ -23,7 +23,7 @@ The goal is a project that shows the full path a real platform team owns: **code
 - [Requirements](#requirements)
 - [Repository structure](#repository-structure)
 - [Prerequisites](#prerequisites)
-- [Build plan](#build-plan)
+- [Order of work](#order-of-work)
 - [Dashboards and alerts](#dashboards-and-alerts)
 - [LLMOps](#llmops)
 - [Resource budget](#resource-budget)
@@ -351,22 +351,55 @@ argops/
 
 ---
 
-## Build plan
+## Order of work
 
-Work in phases. Each phase should work before you start the next one.
+The 19 branches in order, from first to last. In each step, **Aymen** and **Houda** work at the same time on their own branch. A step starts once the branches it depends on are merged into `main`.
 
-| Phase | Goal | Done when |
-|---|---|---|
-| 1. Cluster | k3d cluster up with scripts | `kubectl get nodes` shows the server and agent nodes |
-| 2. Argo CD | Argo CD installed, root app pointing at the repo | Argo UI shows the root app as Synced |
-| 3. Apps | Orchestrator services deployed through Argo | All CRUD and billing tests pass through the gateway |
-| 4. CI | Images built and tags bumped automatically | A push to `main` ends with the new version running in the cluster |
-| 5. Monitoring | Prometheus, Grafana and Loki through Argo | All targets are UP, and logs are visible in Grafana |
-| 6. Dashboards and alerts | Dashboards and rules as code | Stopping the Billing API fires the queue alert |
-| 7. LLM | Ollama and the AI endpoint deployed | `/api/ai/ask` returns real movies from the DB |
-| 8. LLMOps | LLM metrics, dashboard and CI eval | A prompt change shows up as a new version on the dashboard |
-| Cloud (any time after phase 4) | GCP VM with Terraform, K3s with Ansible, Argo CD tracking `main` | Both developers reach the shared Argo and Grafana through Tailscale |
-| 9. Demo | Load test and HPA scaling recorded | Grafana shows pods scaling up and back down |
+Each branch has full instructions in [`tasks/`](tasks/README.md).
+
+| Step | Aymen | Houda | Why this order |
+|---|---|---|---|
+| 1 | `chore/setup` *(together)* | `chore/setup` *(together)* | Repo, GCP project, Tailscale and conventions come before any code |
+| 2 | `infra/cluster` | `infra/gcp-terraform` | Aymen builds the local cluster; Houda creates the GCP VM, which only needs the setup |
+| 3 | `feat/billing` | `infra/argocd`, then `feat/inventory` | Argo CD needs the cluster; both services need the Kustomize layout from step 2 |
+| 4 | `infra/gcp-ansible-k3s` | `infra/ci-build`, then `feat/gateway` | Ansible needs the VM and the Argo setup; CI and the gateway need billing and inventory |
+| 5 | `infra/ci-gitops-bump` | `llm/ollama-prompts` | The tag bump needs the CI build; Ollama only needs Argo CD |
+| 6 | `llm/ai-endpoint` | `obs/prometheus-platform` | The AI endpoint needs inventory, the CI bump and Ollama; Prometheus needs Argo and the gateway |
+| 7 | `obs/loki-billing-argo` | Start the eval set in `llm/dashboard-eval` | Loki and billing monitoring plug into Houda's Prometheus stack |
+| 8 | `perf/load-tuning` | Finish `llm/dashboard-eval` | Load tests need the GCP cluster, HPA and dashboards; the LLM dashboard needs Loki and the AI metrics |
+| 9 | `llm/eval-ci` | Review Aymen's PRs, prepare `infra/hardening` | The CI eval needs Houda's eval script |
+| 10 | Review Houda's PR | `infra/hardening` | The final review needs every service, the eval gate and the tuning done |
+| 11 | `docs/final` | Review Aymen's PR | The docs describe the finished project |
+| 12 | Record the demo *(together)* | Record the demo *(together)* | Everything is merged and running on GCP |
+
+### Full sequence, one line per branch
+
+1. `chore/setup` · **Aymen & Houda**
+2. `infra/cluster` · **Aymen**
+3. `infra/gcp-terraform` · **Houda**
+4. `infra/argocd` · **Houda**
+5. `feat/billing` · **Aymen**
+6. `feat/inventory` · **Houda**
+7. `infra/gcp-ansible-k3s` · **Aymen**
+8. `infra/ci-build` · **Houda**
+9. `feat/gateway` · **Houda**
+10. `infra/ci-gitops-bump` · **Aymen**
+11. `llm/ollama-prompts` · **Houda**
+12. `llm/ai-endpoint` · **Aymen**
+13. `obs/prometheus-platform` · **Houda**
+14. `obs/loki-billing-argo` · **Aymen**
+15. `llm/dashboard-eval` · **Houda**
+16. `perf/load-tuning` · **Aymen**
+17. `llm/eval-ci` · **Aymen**
+18. `infra/hardening` · **Houda**
+19. `docs/final` · **Aymen**
+
+Then record the demo together.
+
+### Rules
+- **Merge early.** The other person may be waiting on your branch. Open the PR as soon as the "Done when" list is complete.
+- **Review fast.** Review the other person's PR within a day, so no one is blocked.
+- **If you're waiting**, review or pair on the other person's branch, or prepare the next one (read its task file, sketch the files), but don't merge out of order.
 
 ---
 
@@ -426,7 +459,7 @@ The local setup should run on a laptop with **8 GB of RAM**. The shared GCP VM (
 - Prometheus retention set to 1–2 days, with low resource limits.
 - Model of 1.5B parameters or smaller.
 - No tracing (Tempo) in the base version.
-- Bring the platform up in stages, in the same order as the build plan.
+- Bring the platform up in stages, in the same order as the [Order of work](#order-of-work).
 
 ---
 
